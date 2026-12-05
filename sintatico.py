@@ -1,4 +1,7 @@
 from collections import defaultdict
+from dataclasses import dataclass, field
+
+from token_model import Token
 
 EPSILON = "ε"
 EOF = "$"
@@ -17,9 +20,25 @@ GRAMMAR = {
     "E'": [["+", "T", "E'"], ["-", "T", "E'"], [EPSILON]],
     "T": [["F", "T'"]],
     "T'": [["*", "F", "T'"], ["/", "F", "T'"], [EPSILON]],
-    "F": [["(", "E", ")"], ["id"], ["num"]],
+    "F": [["(", "E", ")"], ["id"], ["num"], ["char_lit"]],
 }
 NONTERMINALS = set(GRAMMAR)
+
+
+@dataclass
+class SyntaxNode:
+    """Nó da árvore concreta produzida pela própria pilha LL(1)."""
+
+    symbol: str
+    children: list["SyntaxNode"] = field(default_factory=list)
+    token: Token | None = None
+
+
+@dataclass
+class SyntaxResult:
+    accepted: bool
+    errors: list[str]
+    tree: SyntaxNode | None
 
 
 def _first_sequence(sequence, first):
@@ -73,11 +92,13 @@ def build_sets_and_table():
     for lhs, productions in GRAMMAR.items():
         for production in productions:
             starts = _first_sequence(production, first)
-            for terminal in starts - {EPSILON}:
-                table[lhs][terminal] = production
+            terminals = starts - {EPSILON}
             if EPSILON in starts:
-                for terminal in follow[lhs]:
-                    table[lhs][terminal] = production
+                terminals |= follow[lhs]
+            for terminal in terminals:
+                if terminal in table[lhs] and table[lhs][terminal] != production:
+                    raise ValueError(f"Conflito LL(1) em M[{lhs}, {terminal}]")
+                table[lhs][terminal] = production
     return first, follow, table
 
 
@@ -87,14 +108,17 @@ def token_symbol(token):
         return "id"
     if token.token_type.name in {"INTEGER", "FLOAT"}:
         return "num"
+    if token.token_type.name == "CHAR":
+        return "char_lit"
     return lexeme
 
 
-def analyze(tokens, show_report=True):
+def parse(tokens, show_report=False):
     first, follow, table = build_sets_and_table()
     stream = [(token_symbol(t), t) for t in tokens if t.token_type.name != "EOF"]
     stream.append((EOF, None))
-    stack = [EOF, "PROG"]
+    root = SyntaxNode("PROG")
+    stack = [(EOF, None), ("PROG", root)]
     cursor = 0
     errors = []
     if show_report:
@@ -106,19 +130,19 @@ def analyze(tokens, show_report=True):
             for terminal, production in sorted(table[nt].items()):
                 print(f"M[{nt}, {terminal}] = {nt} -> {' '.join(production)}")
         print("\nTRACE: PILHA | ENTRADA | AÇÃO")
-    steps = 0
-    while stack and steps < 10000:
-        steps += 1
-        top = stack[-1]
+    while stack:
+        top, node = stack[-1]
         lookahead = stream[cursor][0] if cursor < len(stream) else EOF
-        remaining = " ".join(sym for sym, _ in stream[cursor:])
+        remaining = " ".join(sym for sym, _ in stream[cursor:]) if show_report else ""
         action = ""
         if top == lookahead == EOF:
             action = "aceita"
             stack.pop()
         elif top not in NONTERMINALS:
             if top == lookahead:
-                stack.pop(); cursor += 1
+                node.token = stream[cursor][1]
+                stack.pop()
+                cursor += 1
                 action = f"casa {top}"
             else:
                 tok = stream[cursor][1] if cursor < len(stream) else None
@@ -134,7 +158,8 @@ def analyze(tokens, show_report=True):
             if production is not None:
                 stack.pop()
                 if production != [EPSILON]:
-                    stack.extend(reversed(production))
+                    node.children = [SyntaxNode(symbol) for symbol in production]
+                    stack.extend((child.symbol, child) for child in reversed(node.children))
                 action = f"{top} -> {' '.join(production)}"
             else:
                 expected = ", ".join(sorted(table[top])) or "nenhum terminal"
@@ -149,8 +174,14 @@ def analyze(tokens, show_report=True):
                 else:
                     cursor += 1
         if show_report:
-            print(f"{' '.join(stack):<38} | {remaining:<38} | {action}")
+            print(f"{' '.join(symbol for symbol, _ in stack):<38} | {remaining:<38} | {action}")
         if cursor >= len(stream):
             break
     accepted = not errors and not stack and cursor >= len(stream) - 1
-    return accepted, errors
+    return SyntaxResult(accepted, errors, root if accepted else None)
+
+
+def analyze(tokens, show_report=True):
+    """Interface do Trabalho 2, preservada para os clientes existentes."""
+    result = parse(tokens, show_report=show_report)
+    return result.accepted, result.errors

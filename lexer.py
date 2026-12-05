@@ -281,13 +281,20 @@ class Lexer:
         column = self.reader.begin_column
         self.reader.advance()
 
-        if self.reader.eof() or self.reader.current() == "\n":
+        if self.reader.eof() or self.reader.current() in {"\n", "\r"}:
             return self._error_token(
                 "E005",
                 "Literal de caractere não terminado.",
                 self.reader.lexeme(),
                 line,
                 column,
+            )
+
+        if self.reader.current() == "'":
+            self.reader.advance()
+            return self._error_token(
+                "E005", "Literal char vazio não é permitido.",
+                self.reader.lexeme(), line, column,
             )
 
         if self.reader.current() == "\\":
